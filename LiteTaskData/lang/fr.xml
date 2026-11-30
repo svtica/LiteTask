@@ -672,6 +672,8 @@
 	<translation key="TaskForm.Order">Ordre</translation>
 	<translation key="TaskForm.SelectValidDayMonth">Choisissez un jour du mois valide (1-31).</translation>
 	<translation key="TaskForm.Target">Cible</translation>
+	<translation key="TaskForm.TimeoutMinutes">Délai (min)</translation>
+	<translation key="TaskForm.TimeoutMinutesTooltip">Délai après lequel l'action est arrêtée. Le délai de la tâche est la somme de ceux de ses actions.</translation>
 	<translation key="TaskForm.TaskNameRequired">Le nom de la tâche est obligatoire.</translation>
 	<translation key="TaskForm.Type">Type</translation>
 	<translation key="TaskForm.ValidationError">Erreur de validation</translation>

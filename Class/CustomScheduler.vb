@@ -60,6 +60,11 @@ Namespace LiteTask
         Private ReadOnly _gatedRunCounts As New ConcurrentDictionary(Of String, Integer)
         Private ReadOnly _gatedTaskAlerts As New ConcurrentDictionary(Of String, DateTime)
         Private Const STALE_KILL_GRACE_MINUTES As Integer = 10
+        ' Record of the run holding each task lock (process id, run start, timeout), shared
+        ' by every LiteTask process so a skipped trigger can tell a long run from a hung one.
+        Private ReadOnly _lockOwnerDirectory As String = IO.Path.Combine(Application.StartupPath, "LiteTaskData", "locks")
+        ' Last time skipped triggers of a long but healthy run were logged (rate limit)
+        Private ReadOnly _longRunSkipLogged As New ConcurrentDictionary(Of String, DateTime)
 
         ' Memory monitoring properties (configurable via Options > Monitoring)
         Private _memoryMonitorEnabled As Boolean = True
@@ -417,6 +422,7 @@ Namespace LiteTask
             _blockedTaskAlerts.Clear()
             _skippedRunFirstTime.Clear()
             _skippedRunCounts.Clear()
+            _longRunSkipLogged.Clear()
             _gatedRunFirstTime.Clear()
             _gatedRunCounts.Clear()
             _gatedTaskAlerts.Clear()
@@ -757,15 +763,12 @@ Namespace LiteTask
         ''' </summary>
         Private Function GetEffectiveTimeout(taskName As String) As TimeSpan
             Dim task As ScheduledTask = Nothing
-            If _tasks.TryGetValue(taskName, task) AndAlso task.Actions IsNot Nothing AndAlso task.Actions.Count > 0 Then
-                Return TimeSpan.FromMinutes(task.Actions.Sum(Function(a) If(a.TimeoutMinutes > 0, a.TimeoutMinutes, 60)))
-            End If
-            Return TimeSpan.FromMinutes(60)
+            If _tasks.TryGetValue(taskName, task) Then Return LockHolderPolicy.EffectiveTimeout(task.Actions)
+            Return LockHolderPolicy.EffectiveTimeout(Nothing)
         End Function
 
         Private Sub CleanupStaleTasks()
             Try
-                Dim staleTimeout = TimeSpan.FromMinutes(STALE_TIMEOUT_MINUTES)
                 Dim now = DateTime.Now
 
                 For Each taskEntry In _taskStates
@@ -773,19 +776,23 @@ Namespace LiteTask
 
                     Dim taskName = taskEntry.Key
                     Dim runningFor = now - taskEntry.Value.LastStartTime
-                    If runningFor <= staleTimeout Then Continue For
+                    Dim timeout = GetEffectiveTimeout(taskName)
 
-                    ' Long-running task detected. Alert (repeats on a cadence while
-                    ' the condition persists), but do NOT reset the running state:
-                    ' resetting it while the underlying process is still alive only
-                    ' causes the scheduler to re-dispatch into a held lock forever.
-                    _logger.LogWarning($"Stale task detected: {taskName} has been running for {runningFor.TotalMinutes:F1} minutes")
-                    SendStaleTaskAlert(taskName, taskEntry.Value, staleTimeout)
+                    ' A run within its configured timeout is not an incident, however long it
+                    ' is (CleanupAbandonedMutexes logs that it is still running).
+                    If runningFor <= timeout Then Continue For
+
+                    ' Run past its timeout. Alert (repeats on a cadence while the condition
+                    ' persists), but do NOT reset the running state: resetting it while the
+                    ' underlying process is still alive only causes the scheduler to
+                    ' re-dispatch into a held lock forever.
+                    _logger.LogWarning($"Task {taskName} is past its timeout: running for {runningFor.TotalMinutes:F1} minutes, timeout {timeout.TotalMinutes:F0} minutes")
+                    SendStaleTaskAlert(taskName, taskEntry.Value, timeout)
 
                     ' Last-resort recovery: the per-action timeouts should have fired
                     ' long ago. Kill the owning process(es), release the lock, and
                     ' reset the state so the next schedule can proceed.
-                    Dim killThreshold = GetEffectiveTimeout(taskName).Add(TimeSpan.FromMinutes(STALE_KILL_GRACE_MINUTES))
+                    Dim killThreshold = timeout.Add(TimeSpan.FromMinutes(STALE_KILL_GRACE_MINUTES))
                     If runningFor > killThreshold Then
                         _logger.LogError($"Task {taskName} exceeded its recovery threshold ({killThreshold.TotalMinutes:F0} minutes). Forcing recovery.")
 
@@ -796,6 +803,7 @@ Namespace LiteTask
                         ' can be force-released, then release it.
                         _taskRunning.TryRemove(taskName, False)
                         TryCleanupAbandonedLock(taskName, forceRelease:=True)
+                        DeleteLockOwner(taskName)
 
                         taskEntry.Value.IsRunning = False
                         taskEntry.Value.LastError = $"Forced recovery after {runningFor.TotalMinutes:F0} minutes (killed {killedCount} process(es))"
@@ -807,11 +815,11 @@ Namespace LiteTask
             End Try
         End Sub
 
-        ''' Sends an email alert for a stale task. The alert repeats on a
-        ''' configurable cadence while the condition persists, with an escalating
-        ''' alert number in the subject, so a multi-day blockage cannot hide
-        ''' behind a single day-one email.
-        Private Sub SendStaleTaskAlert(taskName As String, taskState As TaskState, staleTimeout As TimeSpan)
+        ''' Sends an email alert for a run of this process that is past its
+        ''' configured timeout. The alert repeats on a configurable cadence while
+        ''' the condition persists, with an escalating alert number in the
+        ''' subject, so a multi-day blockage cannot hide behind a single email.
+        Private Sub SendStaleTaskAlert(taskName As String, taskState As TaskState, timeout As TimeSpan)
             Try
                 Dim lastAlertTime As DateTime = Nothing
                 Dim now = DateTime.Now
@@ -823,64 +831,42 @@ Namespace LiteTask
                     End If
                 End If
 
-                ' Get notification manager
                 Dim notificationManager = ApplicationContainer.GetService(Of NotificationManager)()
                 If notificationManager Is Nothing Then
-                    _logger.LogWarning("NotificationManager not available for stale task alert")
+                    _logger.LogWarning("NotificationManager not available for overdue task alert")
                     Return
                 End If
 
                 Dim alertNumber = _staleAlertCounts.AddOrUpdate(taskName, 1, Function(k, v) v + 1)
+                Dim owner = New TaskLockOwner With {
+                    .TaskName = taskName,
+                    .ProcessId = Environment.ProcessId,
+                    .RunStartTime = taskState.LastStartTime,
+                    .TimeoutMinutes = CInt(Math.Round(timeout.TotalMinutes))
+                }
 
-                ' Build alert message
-                Dim subject = $"ALERT #{alertNumber}: Stale Task Detected - {taskName}"
-                Dim body As New StringBuilder()
-                body.AppendLine($"A stale task has been detected (alert #{alertNumber} for this incident):")
-                body.AppendLine()
-                body.AppendLine($"Task Name: {taskName}")
-                body.AppendLine($"Started At: {taskState.LastStartTime:yyyy-MM-dd HH:mm:ss}")
-                body.AppendLine($"Detection Time: {now:yyyy-MM-dd HH:mm:ss}")
-                body.AppendLine($"Running Duration: {(now - taskState.LastStartTime).TotalMinutes:F1} minutes")
-                body.AppendLine($"Timeout Threshold: {staleTimeout.TotalMinutes} minutes")
-                body.AppendLine()
-                body.AppendLine($"Status: {taskState.StatusMessage}")
-                If Not String.IsNullOrEmpty(taskState.LastError) Then
-                    body.AppendLine($"Last Error: {taskState.LastError}")
-                End If
-                body.AppendLine()
-                body.AppendLine($"This alert will repeat every {_staleAlertRepeatMinutes} minutes until the task recovers.")
-                body.AppendLine("If the task exceeds its configured timeout, LiteTask will kill the owning process and release the lock automatically.")
-                body.AppendLine()
-                body.AppendLine("This typically indicates:")
-                body.AppendLine("  - The task process may be hung or stuck (e.g. waiting on SQL Server or a network share)")
-                body.AppendLine("  - An executable may still be running in the background")
-                body.AppendLine("  - The task may have crashed without cleaning up properly")
-                body.AppendLine()
-                body.AppendLine("Recommended Actions:")
-                body.AppendLine("  1. Check task manager for hung processes")
-                body.AppendLine("  2. Review task logs for errors")
-                body.AppendLine("  3. Verify task executable and parameters")
-                body.AppendLine("  4. Consider increasing timeout if task legitimately needs longer")
+                notificationManager.QueueNotification(
+                    LockHolderPolicy.OverdueRunAlertSubject(taskName, alertNumber, owner, now),
+                    LockHolderPolicy.OverdueRunAlertBody(taskName, alertNumber, owner, taskState.StatusMessage,
+                                                         taskState.LastError, now, _staleAlertRepeatMinutes,
+                                                         STALE_KILL_GRACE_MINUTES),
+                    Logger.LogLevel.Error)
 
-                ' Queue the notification
-                notificationManager.QueueNotification(subject, body.ToString(), Logger.LogLevel.Error)
-
-                ' Update alert tracking
                 _staleTaskAlerts(taskName) = now
-
-                _logger.LogError($"Stale task alert #{alertNumber} sent for {taskName}")
+                _logger.LogError($"Overdue task alert #{alertNumber} sent for {taskName}")
 
             Catch ex As Exception
-                _logger.LogError($"Error sending stale task alert for {taskName}: {ex.Message}")
+                _logger.LogError($"Error sending overdue task alert for {taskName}: {ex.Message}")
             End Try
         End Sub
 
         ''' <summary>
         ''' Records a scheduler skip (lock unavailable or task already running).
-        ''' A task that keeps getting skipped is effectively blocked: after the
-        ''' stale threshold, repeated escalating alerts are sent so the condition
-        ''' cannot persist silently (as happened when thousands of skips over several days
-        ''' produced a single email).
+        ''' Skipping a trigger while a run is in progress is intended. While the run
+        ''' holding the lock is alive and within its configured timeout, the skips
+        ''' are only logged (at most once per alert cadence). Otherwise (run past its
+        ''' timeout, owning process ended, holder unknown) repeated escalating
+        ''' alerts are sent so a real blockage cannot persist silently.
         ''' </summary>
         Private Sub RecordSkippedRun(taskName As String)
             Try
@@ -889,7 +875,27 @@ Namespace LiteTask
                 Dim skipCount = _skippedRunCounts.AddOrUpdate(taskName, 1, Function(k, v) v + 1)
                 Dim blockedFor = now - firstSkip
 
-                If blockedFor.TotalMinutes < STALE_TIMEOUT_MINUTES Then Return
+                Dim ownerAlive As Boolean
+                Dim owner = GetLockHolder(taskName, ownerAlive)
+                Dim state = LockHolderPolicy.Classify(owner, ownerAlive, now)
+
+                If state = LockHolderState.LongRunning Then
+                    Dim lastLogged As DateTime
+                    If Not _longRunSkipLogged.TryGetValue(taskName, lastLogged) OrElse
+                       (now - lastLogged).TotalMinutes >= _staleAlertRepeatMinutes Then
+                        _longRunSkipLogged(taskName) = now
+                        _logger.LogInfo($"Task {taskName}: {skipCount} trigger(s) skipped since {firstSkip:yyyy-MM-dd HH:mm:ss} because the previous run is still in progress " &
+                                        $"(running for {(now - owner.RunStartTime).TotalMinutes:F0} min, timeout {owner.TimeoutMinutes} min, reached at {owner.Deadline:yyyy-MM-dd HH:mm:ss}, process {owner.ProcessId})")
+                    End If
+                    Return
+                End If
+
+                ' A run of this process past its timeout is reported by CleanupStaleTasks
+                If state = LockHolderState.Overdue AndAlso owner.ProcessId = Environment.ProcessId Then Return
+
+                ' A run past its timeout is reported at once; an unidentified or ended
+                ' holder only after the skips have lasted the stale threshold.
+                If state <> LockHolderState.Overdue AndAlso blockedFor.TotalMinutes < STALE_TIMEOUT_MINUTES Then Return
 
                 ' Rate-limit repeats to the configured cadence
                 Dim lastAlertTime As DateTime = Nothing
@@ -904,29 +910,66 @@ Namespace LiteTask
 
                 Dim alertNumber = _staleAlertCounts.AddOrUpdate(taskName, 1, Function(k, v) v + 1)
 
-                Dim body As New StringBuilder()
-                body.AppendLine($"Task '{taskName}' is due but keeps being skipped (alert #{alertNumber} for this incident):")
-                body.AppendLine()
-                body.AppendLine($"Blocked Since: {firstSkip:yyyy-MM-dd HH:mm:ss}")
-                body.AppendLine($"Blocked Duration: {blockedFor.TotalMinutes:F0} minutes")
-                body.AppendLine($"Skipped Runs: {skipCount}")
-                body.AppendLine()
-                body.AppendLine("The task lock could not be acquired, which usually means a previous run")
-                body.AppendLine("is hung and still holding it. LiteTask will attempt automatic recovery")
-                body.AppendLine("(kill the owning process and release the lock) when the run exceeds its timeout.")
-                body.AppendLine()
-                body.AppendLine($"This alert will repeat every {_staleAlertRepeatMinutes} minutes until the task runs again.")
-
                 notificationManager.QueueNotification(
-                    $"ALERT #{alertNumber}: Task Blocked - {taskName} ({skipCount} runs skipped)",
-                    body.ToString(),
+                    LockHolderPolicy.BlockedAlertSubject(taskName, alertNumber, state, owner, skipCount, now),
+                    LockHolderPolicy.BlockedAlertBody(taskName, alertNumber, state, owner, firstSkip, skipCount, now,
+                                                      _staleAlertRepeatMinutes, STALE_KILL_GRACE_MINUTES),
                     Logger.LogLevel.Error)
 
                 _blockedTaskAlerts(taskName) = now
-                _logger.LogError($"Blocked task alert #{alertNumber} sent for {taskName} ({skipCount} skipped runs over {blockedFor.TotalMinutes:F0} minutes)")
+                _logger.LogError($"Blocked task alert #{alertNumber} sent for {taskName} ({state}, {skipCount} skipped runs over {blockedFor.TotalMinutes:F0} minutes)")
 
             Catch ex As Exception
                 _logger.LogError($"Error recording skipped run for {taskName}: {ex.Message}")
+            End Try
+        End Sub
+
+        ''' <summary>
+        ''' Run holding the lock of a task: this process's own run when there is
+        ''' one, otherwise the record written by the process holding the lock.
+        ''' Nothing when the holder cannot be identified.
+        ''' </summary>
+        Private Function GetLockHolder(taskName As String, ByRef alive As Boolean) As TaskLockOwner
+            alive = False
+            Dim runningHere As Boolean = False
+            Dim state As TaskState = Nothing
+            If _taskRunning.TryGetValue(taskName, runningHere) AndAlso runningHere AndAlso
+               _taskStates.TryGetValue(taskName, state) Then
+                alive = True
+                Return New TaskLockOwner With {
+                    .TaskName = taskName,
+                    .ProcessId = Environment.ProcessId,
+                    .RunStartTime = state.LastStartTime,
+                    .TimeoutMinutes = CInt(Math.Round(GetEffectiveTimeout(taskName).TotalMinutes))
+                }
+            End If
+
+            Try
+                Dim owner = TaskLockOwner.Read(_lockOwnerDirectory, taskName)
+                If owner IsNot Nothing Then alive = owner.IsProcessAlive()
+                Return owner
+            Catch ex As Exception
+                _logger.LogWarning($"Could not read the lock owner record of task {taskName}: {ex.Message}")
+                Return Nothing
+            End Try
+        End Function
+
+        ''' Writes the lock owner record of a run of this process (best effort)
+        Private Sub WriteLockOwner(task As ScheduledTask, runStartTime As DateTime)
+            Try
+                Dim timeoutMinutes = CInt(Math.Round(LockHolderPolicy.EffectiveTimeout(task.Actions).TotalMinutes))
+                TaskLockOwner.Write(_lockOwnerDirectory, TaskLockOwner.ForCurrentProcess(task.Name, runStartTime, timeoutMinutes))
+            Catch ex As Exception
+                _logger.LogWarning($"Could not write the lock owner record of task {task.Name}: {ex.Message}")
+            End Try
+        End Sub
+
+        ''' Removes the lock owner record of this process's run (best effort)
+        Private Sub DeleteLockOwner(taskName As String)
+            Try
+                TaskLockOwner.Delete(_lockOwnerDirectory, taskName, Environment.ProcessId)
+            Catch ex As Exception
+                _logger.LogWarning($"Could not remove the lock owner record of task {taskName}: {ex.Message}")
             End Try
         End Sub
 
@@ -1012,6 +1055,7 @@ Namespace LiteTask
             _skippedRunCounts.TryRemove(taskName, Nothing)
             _blockedTaskAlerts.TryRemove(taskName, Nothing)
             _staleAlertCounts.TryRemove(taskName, Nothing)
+            _longRunSkipLogged.TryRemove(taskName, Nothing)
         End Sub
 
         Protected Overridable Sub Dispose(disposing As Boolean)
@@ -1131,6 +1175,7 @@ Namespace LiteTask
                     report.AddAction(plannedAction.Name, plannedAction.Type.ToString())
                 Next
                 _activeMutexes(_task.Name) = DateTime.Now
+                WriteLockOwner(_task, taskState.LastStartTime)
                 _logger.LogInfo($"Lock acquired for task: {_task.Name}")
                 If _taskRunning.TryAdd(_task.Name, True) Then
                     ' Flow the task name into TaskRunner (AsyncLocal) so child
@@ -1317,6 +1362,7 @@ Namespace LiteTask
                 ' Cleanup in Finally block
                 Try
                     If hasLock AndAlso semaphore IsNot Nothing Then
+                        DeleteLockOwner(_task.Name)
                         Try
                             semaphore.Release()
                             _logger.LogInfo($"Released lock for task: {_task.Name}")

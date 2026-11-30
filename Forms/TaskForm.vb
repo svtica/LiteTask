@@ -171,6 +171,13 @@ Namespace LiteTask
             .DataPropertyName = "Target",
             .HeaderText = TranslationManager.T("TaskForm.Target", "Target"),
             .Width = 200
+        },
+        New DataGridViewTextBoxColumn() With {
+            .DataPropertyName = "TimeoutMinutes",
+            .HeaderText = TranslationManager.T("TaskForm.TimeoutMinutes", "Timeout (min)"),
+            .ToolTipText = TranslationManager.T("TaskForm.TimeoutMinutesTooltip", "Time after which the action is stopped. The task timeout is the sum of its actions."),
+            .Width = 90,
+            .ReadOnly = True
         }
     })
             RefreshActionsList()
