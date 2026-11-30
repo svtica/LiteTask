@@ -12,6 +12,9 @@ All notable changes to this project are documented in this file.
   (`[schema].[name]`). *Options > SQL > Show the dbo schema in the object list* (off by default,
   `SqlConfiguration/ShowDboSchema`) brings the prefix back.
 
+- **Task form: *Timeout (min)* column** in the action list (the task timeout is the sum of its actions).
+- `LockHolderPolicyTests`: classification of a skipped trigger, alert texts, lock owner record.
+
 ### Fixed
 
 - **A long but healthy run was reported as hung.** A trigger skipped for 15 minutes while the previous run
@@ -24,10 +27,12 @@ All notable changes to this project are documented in this file.
   (`LiteTaskData\locks`) so another LiteTask process can tell which case applies. Skipping a trigger
   while a run is in progress is unchanged.
 
-### Changed
-
-- **Task form: *Timeout (min)* column** in the action list (the task timeout is the sum of its actions).
-- `LockHolderPolicyTests`: classification of a skipped trigger, alert texts, lock owner record.
+- **Task form: moving or deleting an action.** *Move up* and *Move down* had no effect (the actions were
+  renumbered by their previous order), and moving or deleting rebuilt the data-bound action list row by
+  row, which fails on a bound list. Delete and edit also used the row of the list as a position in the
+  task's actions, which differ when the actions are not stored in order. The selected action is now
+  identified as such, the order is renumbered 1..n after each change and the list is bound again with
+  the action still selected. `ActionOrderTests` covers it.
 
 - **Run and SQL tabs empty** (1.3.0.11): the placeholder was replaced through the tab collection indexer,
   which changes the tab of the strip without adding the page to the window. The real page is inserted
