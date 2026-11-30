@@ -14,6 +14,21 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- **A long but healthy run was reported as hung.** A trigger skipped for 15 minutes while the previous run
+  was still in progress raised a "Task Blocked" alert saying the run was hung, and a run of the same
+  process longer than 15 minutes raised a "Stale Task" alert, whatever the timeout of the task. While the
+  run holding the lock is alive and within its configured timeout, the skipped triggers are now only
+  logged. An alert is sent when the run exceeds its timeout, when the process that held the lock has
+  ended, or when the holder cannot be identified; it gives the running time, the configured timeout,
+  when it is reached and when recovery is forced. The process holding a task lock writes a record
+  (`LiteTaskData\locks`) so another LiteTask process can tell which case applies. Skipping a trigger
+  while a run is in progress is unchanged.
+
+### Changed
+
+- **Task form: *Timeout (min)* column** in the action list (the task timeout is the sum of its actions).
+- `LockHolderPolicyTests`: classification of a skipped trigger, alert texts, lock owner record.
+
 - **Run and SQL tabs empty** (1.3.0.11): the placeholder was replaced through the tab collection indexer,
   which changes the tab of the strip without adding the page to the window. The real page is inserted
   again, then the placeholder removed; the dark tab drawing still ignores the removed index.

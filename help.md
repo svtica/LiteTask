@@ -98,6 +98,18 @@ Actions can be configured with dependencies:
 - **Retry Delay**: Time to wait between retries (in minutes)
 - **Continue on Error**: Whether to continue with next action if this one fails
 
+### Timeouts and long runs
+- Each action has its own **Timeout** (60 minutes by default), shown in the *Timeout (min)* column of
+  the task's action list. The timeout of the task is the sum of the timeouts of its actions.
+- A trigger that comes while the previous run is still in progress is skipped (one run at a time).
+  While that run is alive and within its timeout, the skips are only written to the log.
+- An alert is sent when the run exceeds its timeout, when the process holding the lock has ended,
+  or when the holder cannot be identified. It gives the running time, the configured timeout, the
+  time it is reached and when LiteTask forces recovery (timeout + 10 minutes: the processes of the
+  task are killed and the lock released).
+- The process holding a task lock writes a small record in `LiteTaskData\locks` (process, run start,
+  timeout) and removes it when the run ends.
+
 ### Log Management
 - Automatic log rotation based on size
 - Compression of old logs
