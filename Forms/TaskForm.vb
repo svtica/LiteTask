@@ -72,9 +72,9 @@ Namespace LiteTask
             Using dialog As New ActionDialog()
                 If dialog.ShowDialog() = DialogResult.OK Then
                     Dim action = dialog.Action
-                    action.Order = _task.Actions.Count + 1
+                    action.Order = ActionOrder.NextOrder(_task.Actions)
                     _task.Actions.Add(action)
-                    RefreshActionsList()
+                    RefreshActionsList(action)
                 End If
             End Using
         End Sub
@@ -125,25 +125,32 @@ Namespace LiteTask
             End Try
         End Sub
 
+        ''' Action of the selected row (the grid is bound to the actions sorted by Order,
+        ''' so its row index is not an index in _task.Actions)
+        Private Function SelectedAction() As TaskAction
+            If _actionsGrid.SelectedRows.Count = 0 Then Return Nothing
+            Return TryCast(_actionsGrid.SelectedRows(0).DataBoundItem, TaskAction)
+        End Function
+
         Private Sub DeleteActionButton_Click(sender As Object, e As EventArgs)
-            If _actionsGrid.SelectedRows.Count = 0 Then Return
+            Dim action = SelectedAction()
+            If action Is Nothing Then Return
 
             Dim index = _actionsGrid.SelectedRows(0).Index
-            _task.Actions.RemoveAt(index)
-            ReorderActions()
-            LoadActions()
+            If ActionOrder.Remove(_task.Actions, action) Then
+                RefreshActionsList(If(_task.Actions.Count = 0, Nothing, _task.Actions(Math.Min(index, _task.Actions.Count - 1))))
+            End If
         End Sub
 
         Private Sub EditActionButton_Click(sender As Object, e As EventArgs)
-            If _actionsGrid.SelectedRows.Count = 0 Then Return
-
-            Dim index = _actionsGrid.SelectedRows(0).Index
-            Dim action = _task.Actions(index)
+            Dim action = SelectedAction()
+            If action Is Nothing Then Return
 
             Using dialog As New ActionDialog(action)
                 If dialog.ShowDialog() = DialogResult.OK Then
-                    _task.Actions(index) = dialog.Action
-                    RefreshActionsList()
+                    Dim index = _task.Actions.IndexOf(action)
+                    If index >= 0 Then _task.Actions(index) = dialog.Action
+                    RefreshActionsList(dialog.Action)
                 End If
             End Using
         End Sub
@@ -281,42 +288,20 @@ Namespace LiteTask
             End Try
         End Sub
 
-        Private Sub LoadActions()
-            _actionsGrid.Rows.Clear()
-            For Each action In _task.Actions.OrderBy(Function(a) a.Order)
-                _actionsGrid.Rows.Add(
-                action.Order,
-                action.Type.ToString(),
-                action.Target,
-                action.Parameters,
-                action.RequiresElevation
-            )
-            Next
-            UpdateActionButtons()
-        End Sub
-
         Private Sub MoveDownButton_Click(sender As Object, e As EventArgs)
-            If _actionsGrid.SelectedRows.Count = 0 OrElse _actionsGrid.SelectedRows(0).Index = _task.Actions.Count - 1 Then Return
-
-            Dim index = _actionsGrid.SelectedRows(0).Index
-            Dim action = _task.Actions(index)
-            _task.Actions.RemoveAt(index)
-            _task.Actions.Insert(index + 1, action)
-            ReorderActions()
-            LoadActions()
-            _actionsGrid.Rows(index + 1).Selected = True
+            MoveSelectedAction(1)
         End Sub
 
         Private Sub MoveUpButton_Click(sender As Object, e As EventArgs)
-            If _actionsGrid.SelectedRows.Count = 0 OrElse _actionsGrid.SelectedRows(0).Index = 0 Then Return
+            MoveSelectedAction(-1)
+        End Sub
 
-            Dim index = _actionsGrid.SelectedRows(0).Index
-            Dim action = _task.Actions(index)
-            _task.Actions.RemoveAt(index)
-            _task.Actions.Insert(index - 1, action)
-            ReorderActions()
-            LoadActions()
-            _actionsGrid.Rows(index - 1).Selected = True
+        Private Sub MoveSelectedAction(offset As Integer)
+            Dim action = SelectedAction()
+            If action Is Nothing Then Return
+            If ActionOrder.Move(_task.Actions, action, offset) Then
+                RefreshActionsList(action)
+            End If
         End Sub
 
         Private Sub OkButton_Click(sender As Object, e As EventArgs)
@@ -383,10 +368,20 @@ Namespace LiteTask
             UpdateRecurrenceControls()
         End Sub
 
-        Private Sub RefreshActionsList()
+        ''' Rebinds the grid to the actions sorted by Order and selects the given action
+        Private Sub RefreshActionsList(Optional selected As TaskAction = Nothing)
+            Dim ordered = _task.Actions.OrderBy(Function(a) a.Order).ToList()
             Dim bindingSource = New BindingSource()
-            bindingSource.DataSource = _task.Actions.OrderBy(Function(a) a.Order).ToList()
+            bindingSource.DataSource = ordered
             _actionsGrid.DataSource = bindingSource
+
+            _actionsGrid.ClearSelection()
+            Dim index = If(selected Is Nothing, -1, ordered.IndexOf(selected))
+            If index >= 0 AndAlso index < _actionsGrid.Rows.Count Then
+                _actionsGrid.Rows(index).Selected = True
+                _actionsGrid.CurrentCell = _actionsGrid.Rows(index).Cells(0)
+            End If
+            UpdateActionButtons()
         End Sub
 
         Private Sub RemoveTimeButton_Click(sender As Object, e As EventArgs)
@@ -395,13 +390,6 @@ Namespace LiteTask
                 _dailyTimeList.Items.RemoveAt(_dailyTimeList.SelectedIndex)
                 _logger?.LogInfo($"Removed time {removedTime} from schedule")
             End If
-        End Sub
-
-        Private Sub ReorderActions()
-            Dim orderedActions = _task.Actions.OrderBy(Function(a) a.Order).ToList()
-            For i As Integer = 0 To orderedActions.Count - 1
-                orderedActions(i).Order = i + 1
-            Next
         End Sub
 
         Private Sub TranslateComponents()
