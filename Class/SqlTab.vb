@@ -498,7 +498,11 @@ Namespace LiteTask
 
         Private Sub ObjectListComboBox_SelectedIndexChanged(sender As Object, e As EventArgs)
             If _objectListComboBox.SelectedIndex > 0 Then
-                Dim selectedObject As String = _objectListComboBox.SelectedItem.ToString()
+                ' Tables and views: the query uses the qualified name, not the name shown
+                Dim sqlObject = TryCast(_objectListComboBox.SelectedItem, SqlObjectName)
+                Dim selectedObject As String = If(sqlObject IsNot Nothing,
+                                                  sqlObject.QualifiedName,
+                                                  _objectListComboBox.SelectedItem.ToString())
                 Dim queryType As String = _queryTypeComboBox.SelectedItem.ToString().ToLower()
 
                 Select Case queryType
@@ -571,6 +575,18 @@ Namespace LiteTask
             End Try
         End Sub
 
+        ''' SqlConfiguration/ShowDboSchema (off by default): show the "dbo." prefix in the object list
+        Private Function ShowDboSchemaSetting() As Boolean
+            Try
+                Dim value As String = Nothing
+                Return _xmlManager IsNot Nothing AndAlso
+                       _xmlManager.GetSqlConfiguration().TryGetValue("ShowDboSchema", value) AndAlso
+                       String.Equals(value, "True", StringComparison.OrdinalIgnoreCase)
+            Catch
+                Return False
+            End Try
+        End Function
+
         Private Sub PopulateObjectListComboBox()
             _objectListComboBox.Items.Clear()
             _objectListComboBox.Items.Add(TranslationManager.T("SqlTab.SelectObject", "(Select an object)"))
@@ -590,13 +606,18 @@ Namespace LiteTask
                 Using connection As New SqlConnection(connectionString)
                     connection.Open()
                     Dim query As String = ""
+                    ' Tables and views: schema and name are read separately so the list can
+                    ' hide the default schema while queries keep the qualified name.
+                    Dim listsSchemaObjects As Boolean = False
                     _logger?.LogInfo($"Selected query type: {queryType}")
 
                     Select Case queryType.ToLower()
                         Case "table", "tableau"
-                            query = "SELECT QUOTENAME(TABLE_SCHEMA) + '.' + QUOTENAME(TABLE_NAME) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_TYPE = 'BASE TABLE' ORDER BY TABLE_SCHEMA, TABLE_NAME"
+                            query = "SELECT TABLE_SCHEMA, TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_TYPE = 'BASE TABLE'"
+                            listsSchemaObjects = True
                         Case "view", "vue"
-                            query = "SELECT QUOTENAME(TABLE_SCHEMA) + '.' + QUOTENAME(TABLE_NAME) FROM INFORMATION_SCHEMA.VIEWS ORDER BY TABLE_SCHEMA, TABLE_NAME"
+                            query = "SELECT TABLE_SCHEMA, TABLE_NAME FROM INFORMATION_SCHEMA.VIEWS"
+                            listsSchemaObjects = True
                         Case "stored procedure", "procédure stockée"
                             query = "SELECT ROUTINE_NAME FROM INFORMATION_SCHEMA.ROUTINES WHERE ROUTINE_TYPE = 'PROCEDURE' ORDER BY ROUTINE_NAME"
                         Case Else
@@ -606,9 +627,21 @@ Namespace LiteTask
                     If Not String.IsNullOrEmpty(query) Then
                         Using command As New SqlCommand(query, connection)
                             Using reader As SqlDataReader = command.ExecuteReader()
-                                While reader.Read()
-                                    _objectListComboBox.Items.Add(reader(0).ToString())
-                                End While
+                                If listsSchemaObjects Then
+                                    Dim showDboSchema = ShowDboSchemaSetting()
+                                    Dim objects As New List(Of SqlObjectName)
+                                    While reader.Read()
+                                        objects.Add(New SqlObjectName(reader(0).ToString(), reader(1).ToString(), showDboSchema))
+                                    End While
+                                    ' Sorted on the name shown, not on schema then name
+                                    For Each sqlObject In SqlObjectName.SortByDisplayName(objects)
+                                        _objectListComboBox.Items.Add(sqlObject)
+                                    Next
+                                Else
+                                    While reader.Read()
+                                        _objectListComboBox.Items.Add(reader(0).ToString())
+                                    End While
+                                End If
                             End Using
                         End Using
                     End If

@@ -4,6 +4,14 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- **SQL tab: shorter object names.** The table and view list shows `Table` instead of `[dbo].[Table]`;
+  any other schema stays visible (`audit.Journal`) so two tables with the same name cannot be confused.
+  The list is sorted on the name shown, and the generated query still uses the qualified name
+  (`[schema].[name]`). *Options > SQL > Show the dbo schema in the object list* (off by default,
+  `SqlConfiguration/ShowDboSchema`) brings the prefix back.
+
 ### Fixed
 
 - **Run and SQL tabs empty** (1.3.0.11): the placeholder was replaced through the tab collection indexer,

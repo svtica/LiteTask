@@ -108,6 +108,7 @@ Namespace LiteTask
                 sqlSection.AppendChild(CreateElement(xmlDoc, "DefaultDatabase", ""))
                 sqlSection.AppendChild(CreateElement(xmlDoc, "CommandTimeout", "300"))
                 sqlSection.AppendChild(CreateElement(xmlDoc, "MaxBatchSize", "1000"))
+                sqlSection.AppendChild(CreateElement(xmlDoc, "ShowDboSchema", "False"))
                 root.AppendChild(sqlSection)
 
                 ' Tasks section
@@ -519,6 +520,7 @@ Namespace LiteTask
                 settings("DefaultDatabase") = GetElementValue(sqlNode, "DefaultDatabase", "")
                 settings("CommandTimeout") = GetElementValue(sqlNode, "CommandTimeout", "300")
                 settings("MaxBatchSize") = GetElementValue(sqlNode, "MaxBatchSize", "1000")
+                settings("ShowDboSchema") = GetElementValue(sqlNode, "ShowDboSchema", "False")
 
                 Return settings
             Catch ex As Exception
@@ -527,7 +529,8 @@ Namespace LiteTask
             {"DefaultServer", ""},
             {"DefaultDatabase", ""},
             {"CommandTimeout", "300"},
-            {"MaxBatchSize", "1000"}
+            {"MaxBatchSize", "1000"},
+            {"ShowDboSchema", "False"}
         }
             End Try
         End Function

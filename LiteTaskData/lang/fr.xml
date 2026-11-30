@@ -259,6 +259,7 @@
 	<translation key="Options.Tooltip.Database">Spécifiez la base de données par défaut</translation>
 	<translation key="Options.Tooltip.Timeout">Délai maximum pour l'exécution des commandes</translation>
 	<translation key="Options.Tooltip.BatchSize">Nombre maximum d'enregistrements par lot</translation>
+	<translation key="Options.Tooltip.ShowDboSchema">Affiche « dbo.Table » au lieu de « Table » dans l'onglet SQL. Les autres schémas sont toujours affichés.</translation>
 
 	<!-- TaskForm Grid Columns -->
 	<translation key="TargetColumn.HeaderText">Cible</translation>
@@ -575,6 +576,7 @@
 	<translation key="OptionsForm.LogLevel">Niveau de journalisation :</translation>
 	<translation key="OptionsForm.Logging">Journalisation</translation>
 	<translation key="OptionsForm.MaxBatchSize">Taille maximale du lot :</translation>
+	<translation key="OptionsForm.ShowDboSchema">Afficher le schéma dbo dans la liste des objets</translation>
 	<translation key="OptionsForm.MaxLogSizeMB">Taille maximale du journal (Mo) :</translation>
 	<translation key="OptionsForm.RetentionDays">Jours de conservation :</translation>
 	<translation key="OptionsForm.SMTPPort">Port SMTP :</translation>

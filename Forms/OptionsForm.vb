@@ -397,7 +397,7 @@ Namespace LiteTask
             .Dock = DockStyle.Fill,
             .Padding = New Padding(10),
             .ColumnCount = 2,
-            .RowCount = 4
+            .RowCount = 5
         }
 
             layout.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 30))
@@ -452,6 +452,15 @@ Namespace LiteTask
             toolTip.SetToolTip(_commandTimeoutNumeric, TranslationManager.Instance.GetTranslation("Options.Tooltip.Timeout", "Maximum time allowed for a command"))
             toolTip.SetToolTip(_maxBatchSizeNumeric, TranslationManager.Instance.GetTranslation("Options.Tooltip.BatchSize", "Maximum number of records per batch"))
 
+            ' Off by default: the object list of the SQL tab shows "Table" instead of
+            ' "dbo.Table"; any other schema is always shown.
+            _showDboSchemaCheckBox = New CheckBox With {
+            .Text = TranslationManager.T("OptionsForm.ShowDboSchema", "Show the dbo schema in the object list"),
+            .AutoSize = True,
+            .Dock = DockStyle.Fill
+        }
+            toolTip.SetToolTip(_showDboSchemaCheckBox, TranslationManager.T("Options.Tooltip.ShowDboSchema", "Show dbo.Table instead of Table in the SQL tab. Other schemas are always shown."))
+
             ' Add controls to layout
             layout.Controls.Add(_defaultServerLabel, 0, 0)
             layout.Controls.Add(_defaultServerTextBox, 1, 0)
@@ -461,6 +470,7 @@ Namespace LiteTask
             layout.Controls.Add(_commandTimeoutNumeric, 1, 2)
             layout.Controls.Add(_maxBatchSizeLabel, 0, 3)
             layout.Controls.Add(_maxBatchSizeNumeric, 1, 3)
+            layout.Controls.Add(_showDboSchemaCheckBox, 1, 4)
 
             _sqlTab.Controls.Add(layout)
             _tabControl.TabPages.Add(_sqlTab)
@@ -746,6 +756,7 @@ Namespace LiteTask
                 _defaultDatabaseTextBox.Text = GetSettingValue(sqlConfig, "DefaultDatabase", "")
                 _commandTimeoutNumeric.Value = Integer.Parse(GetSettingValue(sqlConfig, "CommandTimeout", "300"))
                 _maxBatchSizeNumeric.Value = Integer.Parse(GetSettingValue(sqlConfig, "MaxBatchSize", "1000"))
+                _showDboSchemaCheckBox.Checked = String.Equals(GetSettingValue(sqlConfig, "ShowDboSchema", "False"), "True", StringComparison.OrdinalIgnoreCase)
 
                 ' Load monitoring settings
                 Dim monitorSettings = _xmlManager.GetMemoryMonitorSettings()
@@ -831,6 +842,7 @@ Namespace LiteTask
                 _xmlManager.WriteValue("SqlConfiguration", "DefaultDatabase", _defaultDatabaseTextBox.Text)
                 _xmlManager.WriteValue("SqlConfiguration", "CommandTimeout", _commandTimeoutNumeric.Value.ToString())
                 _xmlManager.WriteValue("SqlConfiguration", "MaxBatchSize", _maxBatchSizeNumeric.Value.ToString())
+                _xmlManager.WriteValue("SqlConfiguration", "ShowDboSchema", _showDboSchemaCheckBox.Checked.ToString())
 
                 ' Save backup settings
                 _xmlManager.SaveBackupSettings(
