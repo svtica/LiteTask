@@ -58,6 +58,7 @@ Namespace LiteTask
         Private WithEvents _sqlPanel As TableLayoutPanel
         Private WithEvents _commandTimeoutNumeric As NumericUpDown
         Private WithEvents _maxBatchSizeNumeric As NumericUpDown
+        Private WithEvents _showDboSchemaCheckBox As CheckBox
 
         ' Monitoring Tab Controls
         Private WithEvents _monitoringTab As TabPage
